@@ -202,14 +202,93 @@ r = render(withAuto(605, "on", { current: 1, last_triggered: ago(5) }));
 assert.equal(r.washer.sub, "Starting…", "automation running");
 assert(!r.card._tick, "state changes drive it, no timer");
 r = render(withAuto(700, "on", { current: 0, last_triggered: ago(100) }));
-assert.equal(r.washer.sub, "Auto start failed", "ran, but the washer stayed off");
-assert.equal(r.washer.colour, col("attention"));
+assert.equal(r.washer.status, "Start failed", "ran, but the washer stayed off");
+assert.equal(r.washer.sub, "Check washer display");
+assert.equal(r.washer.colour, col("error"));
 r = render(withAuto(605, "on", { current: 0, last_triggered: ago(3600) }));
 assert.equal(r.washer.sub, "Starting…", "a few seconds for the automation to report");
 assert(r.card._tick);
 r = render(withAuto(620, "on", { current: 0, last_triggered: ago(3600) }));
-assert.equal(r.washer.sub, "Auto start missed", "never ran (its conditions blocked it)");
+assert.equal(r.washer.status, "Start missed", "never ran (its conditions blocked it)");
+assert.equal(r.washer.sub, "Auto start did not run");
+assert.equal(r.washer.colour, col("error"));
 assert(!r.card._tick);
+
+/* The setup script ran: did remote control come on? */
+{
+  const SCRIPT = "script.washing_machine_program_set";
+  const B = `binary_sensor.${W}`;
+  // Door closed 20 min ago, script ran 10 min ago; `changed` = seconds since an entity changed.
+  const setup = (o = {}, script = {}, changed = {}) => {
+    const s = { ...withAuto(1200, "on", { current: 0, last_triggered: ago(600) }), ...washer({ door: "off", ...o }) };
+    s[SCRIPT] = st(script.state || "off", { last_triggered: script.ran === undefined ? ago(600) : script.ran });
+    const t = { door: 1200, running: 90000, smart: 90000, ...changed };
+    for (const [id, k] of [["binary_sensor.laudry_door_sensor_contact", "door"], [`${B}running`, "running"], [`${B}smart_control`, "smart"]]) {
+      s[id] = { ...s[id], last_changed: ago(t[k]) };
+    }
+    return s;
+  };
+  const failed = (x, status, sub, why) => {
+    assert.equal(x.washer.status, status, why);
+    assert.equal(x.washer.sub, sub, why);
+    assert.equal(x.washer.colour, col("error"), why);
+    assert.equal(x.washer.icon, "mdi:washing-machine-alert", why);
+    assert(x.washer.subShown, why);
+    assert(x.card._cols[0].cells[0].classList.contains("alert"), why);
+  };
+
+  r = render(setup({ power: "on" }));
+  failed(r, "Start failed", "Check washer display", "on, but remote control never came on");
+  r = render(setup({ power: "off" }));
+  failed(r, "Start failed", "Check washer display", "still shown after the washer switched itself off");
+  r = render(setup({ power: "off", door: "on" }));
+  failed(r, "Start failed", "Check washer display", "a programme sent with the door open");
+
+  r = render(setup({ power: "on" }, { state: "on", ran: ago(5) }));
+  assert.equal(r.washer.sub, "Starting…", "no error while the script runs");
+  assert.equal(r.washer.colour, col("starting"));
+
+  r = render(setup({ power: "on", smart: "on" }, {}, { smart: 590 }));
+  assert.equal(r.washer.status, "Waiting", "armed");
+  r = render(setup({ power: "on" }, {}, { smart: 60 }));
+  failed(r, "Won't start", "Remote control went off", "armed, then lost (e.g. the detergent tray was opened)");
+  r = render(setup({ power: "off" }, {}, { smart: 60 }));
+  assert.equal(r.washer.status, "Off", "armed, then switched off: no failure");
+  assert.equal(r.washer.sub, "Planned start cancelled");
+
+  r = render(setup({ power: "on" }, {}, { running: 60 }));
+  assert.equal(r.washer.status, "No remote control", "a wash ran since: the script's result is history");
+  r = render(setup({ power: "on" }, {}, { door: 60 }));
+  assert.equal(r.washer.status, "No remote control", "the door moved since: cleared");
+  r = render(setup({ power: "on" }, { ran: null }));
+  assert.equal(r.washer.status, "No remote control", "the script never ran");
+  r = render(setup({ power: "on" }), { machines: [{ profile: "washer", entities: { setup_script: null } }, { profile: "dishwasher" }] });
+  assert.equal(r.washer.status, "No remote control", "null switches it off");
+  r = render(setup({ unload: "on" }));
+  assert.equal(r.washer.status, "Unload", "unload wins");
+  r = render(setup({ running: "on", power: "on" }));
+  assert.equal(r.washer.colour, col("running"), "running wins");
+
+  /* Armed, but the planned start came and went. */
+  const armed = (startAgo, changed = {}) => setup({ power: "on", smart: "on", start: ago(startAgo) }, {}, { smart: 590, ...changed });
+  r = render(armed(-3600));
+  assert.equal(r.washer.status, "Waiting", "start still to come");
+  assert(r.card._recheck, "looks again after the start, without a state change");
+  assert(!r.card._tick, "no per-second timer for it");
+  r.card.remove();
+  r = render(armed(100));
+  assert.equal(r.washer.status, "Waiting", "5 minutes to report running");
+  r.card.remove();
+  r = render(armed(400));
+  assert.equal(r.washer.status, "Start failed", "planned start passed");
+  assert(/^Did not start at \d\d:\d\d$/.test(r.washer.sub), r.washer.sub);
+  assert.equal(r.washer.time, null, "no start time next to the error");
+  r = render(armed(3600, { smart: 60 }));
+  assert.equal(r.washer.status, "Waiting", "just armed, the start time still has to be worked out");
+  r.card.remove();
+  r = render(armed(9000, { running: 400 }));
+  assert.equal(r.washer.status, "Waiting", "it did run after the planned start");
+}
 
 r = render(doorClosedAgo(90), { machines: [{ profile: "washer", auto_start_delay: 15 }, { profile: "dishwasher" }] });
 assert.equal(r.washer.sub, "Auto start in 13:30", "own delay");

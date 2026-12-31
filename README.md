@@ -88,6 +88,7 @@ A misspelled entity role shows an error card instead of being ignored.
 | `drum_clean_due` | `sensor.…drum_clean_due_in` (cycles, 0 or less = due) |
 | `alarm`          | `sensor.…alarm_code` (`none` = no alarm)       |
 | `auto_start`     | `automation.auto_start_laundry_after_door_closed` (the auto start the countdown follows) |
+| `setup_script`   | `script.washing_machine_program_set` (switches the washer on, sets the programme and arms remote control) |
 
 First match wins:
 
@@ -97,6 +98,11 @@ First match wins:
 | machine state `pause`       | attention | Paused            | phase, finish, progress |
 | `running` on                | running   | the phase         | programme, finish, progress |
 | `smart_control` on          | waiting   | Waiting           | Start time, badge      |
+| `smart_control` on, planned start passed | error | Start failed | "Did not start at 03:00", badge |
+| `setup_script` running      | starting  | Program start     | "Starting…", badge     |
+| `setup_script` ran, remote control never came on | error | Start failed | "Check washer display", badge |
+| `setup_script` ran, remote control came on and went off | error | Won't start | "Remote control went off", badge |
+| the same, washer switched off | off     | Off               | "Planned start cancelled", badge |
 | door closed and power off   | starting  | Program start     | auto-start countdown, Start now (else badge) |
 | power on                    | attention | No remote control | badge                  |
 | otherwise                   | off       | Off               | badge                  |
@@ -111,10 +117,12 @@ When the time is up, the card follows the `auto_start` automation through its `c
 | ----------------------------------------------- | ----------------- |
 | switched off                                    | Auto start off (no countdown) |
 | running                                         | Starting…         |
-| ran, but the washer is still off                | Auto start failed (attention colour) |
-| no run within 15 s after the delay (its conditions blocked it) | Auto start missed |
+| ran, but the washer is still off                | Start failed, "Check washer display" (error colour) |
+| no run within 15 s after the delay (its conditions blocked it) | Start missed, "Auto start did not run" (error colour) |
 
 Without an `auto_start` entity (`auto_start: null`) it shows "Starting…" for 2 minutes after the delay and then nothing, so it never claims a start that isn't happening.
+
+Failed starts: the card compares when `setup_script` last ran (`last_triggered`) with when `smart_control` last changed. If remote control never came on, nothing can start the washer, and the washer itself often knows why: some washers wait for a button press on a message such as "detergent low" and ignore remote control until then, without reporting it. Hence "Check washer display". The error stays, also after the washer switches itself off, until remote control comes on, the script runs again, a wash runs or the door opens or closes. `setup_script: null` switches these checks off. A planned start counts as failed when the washer is still not running 5 minutes after `start_time` (or after arming, if that was later). After a Home Assistant restart the history is gone: a failed start then no longer shows as "Start failed", but with the door closed the countdown starts over.
 
 While the countdown runs, a **Start now** button takes the badge's place. It runs `start_now_action` through Home Assistant's own action handler (so `confirmation:` works too), shows "Starting…" and stays disabled while its script runs (a `script.…` behind `perform-action` is watched) or for 30 seconds after the press; after that, e.g. after a cancelled confirmation or a failed script, it can be pressed again. An alarm badge wins over the button. The card itself calls nothing on the washer: point the action at a script that sets the programme and presses Start.
 
@@ -169,7 +177,7 @@ colors:
 | `starting`  | washer door closed, auto start coming            | `var(--yellow-color)` |
 | `attention` | paused, action required, washer on without remote control | `var(--amber-color)` |
 | `unload`    | finished, waiting to be emptied                  | `var(--red-color)`    |
-| `error`     | dishwasher error                                 | `var(--error-color)`  |
+| `error`     | dishwasher error, washer start failed            | `var(--error-color)`  |
 | `off`       | off, door open, unavailable                      | `var(--disabled-color)` |
 | `badge`     | attention badges                                 | `var(--amber-color)`  |
 | `badge_empty` | rinse aid or salt empty, washer alarm (flashes) | `var(--red-color)`    |
