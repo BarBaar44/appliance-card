@@ -17,13 +17,15 @@
  * https://github.com/BarBaar44/appliance-card  (MIT)
  */
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 
 const HOLD_MS = 500;
 // Without an auto_start entity: how long "Starting…" may show after the delay.
 const AUTO_START_GRACE_S = 120;
 // With one: how long to wait for the automation to report it ran.
 const AUTO_START_REPORT_S = 15;
+// How long after the planned start (or after arming, if later) the washer may take to report running.
+const PLANNED_START_GRACE_S = 300;
 // "Start now" stays disabled this long after a press unless its script reports running.
 const START_NOW_PENDING_MS = 30000;
 const MOVE_TOLERANCE_PX = 10;
@@ -55,6 +57,8 @@ const PROFILES = {
       alarm: `sensor.${WASHER_PREFIX}alarm_code`,
       // The owner's auto-start automation: its `current` and `last_triggered` tell the card what really happened.
       auto_start: "automation.auto_start_laundry_after_door_closed",
+      // The owner's script that switches the washer on, sets the programme and arms remote control.
+      setup_script: "script.washing_machine_program_set",
     },
     hold_entity: "machine_state",
     tap_action: { action: "navigate", navigation_path: "#laundry" },
@@ -408,6 +412,14 @@ class ApplianceCard extends HTMLElement {
 
   disconnectedCallback() {
     this._setTick(false);
+    clearTimeout(this._recheck);
+  }
+
+  /* One look at a set moment, for a change that no entity reports. */
+  _setRecheck(at) {
+    clearTimeout(this._recheck);
+    // setTimeout can't wait longer than 2^31 ms (24.8 days).
+    if (at) this._recheck = setTimeout(() => this._update(), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
   }
 
   /* A countdown on screen re-renders every second; nothing else needs a timer. */
@@ -633,7 +645,7 @@ class ApplianceCard extends HTMLElement {
    * Washer auto start, while the door is closed and the washer is off. Counts
    * down from the door closing, like the automation's `for:`. With the
    * automation as `auto_start` the card follows what it really does (off,
-   * running, ran but the washer stayed off, never ran); without it,
+   * running, failed because the washer stayed off, never ran); without it,
    * "Starting…" shows for a grace period only. Setting a programme by hand
    * switches the washer on, which ends this state.
    */
@@ -663,12 +675,12 @@ class ApplianceCard extends HTMLElement {
       if (Number(a.current) > 0) {
         v.sub = "Starting…";
       } else if (fired) {
-        Object.assign(v, { colour: "attention", sub: "Auto start failed" });
+        this._failed(v, "Start failed", "Check washer display");
       } else if (now < due + AUTO_START_REPORT_S * 1000) {
         v.sub = "Starting…";
         v.tick = true;
       } else {
-        v.sub = "Auto start missed";
+        this._failed(v, "Start missed", "Auto start did not run");
       }
       return;
     }
@@ -676,6 +688,50 @@ class ApplianceCard extends HTMLElement {
       v.sub = "Starting…";
       v.tick = true;
     }
+  }
+
+  /*
+   * Armed, but the planned start passed and the washer is not running: the
+   * start was refused or blocked. Nothing changes state at that moment, so
+   * the card looks again by itself when the grace period ends.
+   */
+  _plannedStart(m, v) {
+    const e = m.entities;
+    const start = Date.parse(this._val(e.start_time));
+    if (isNaN(start) || this._changed(e.running) > start) return;
+    const armed = this._changed(e.smart_control);
+    const late = (armed > start ? armed : start) + PLANNED_START_GRACE_S * 1000;
+    if (Date.now() < late) {
+      v.recheck = late;
+      return;
+    }
+    v.time = null;
+    this._failed(v, "Start failed", `Did not start at ${this._clock(start)}`);
+  }
+
+  /* When an entity last changed, in ms; NaN when unknown. */
+  _changed(id) {
+    const s = this._s(id);
+    return s ? Date.parse(s.last_changed) : NaN;
+  }
+
+  /*
+   * What came of the last run of the setup script, null when it says nothing
+   * about the laundry in the washer now: never ran, still running, a wash ran
+   * since, or the door moved since (someone was there).
+   * "failed": remote control never came on. "disarmed": it did, then went off.
+   */
+  _setupResult(m) {
+    const e = m.entities;
+    const script = this._s(e.setup_script);
+    if (!script || script.state !== "off") return null;
+    const ran = Date.parse((script.attributes || {}).last_triggered);
+    if (isNaN(ran) || this._changed(e.running) > ran || this._changed(e.door) > ran) return null;
+    return this._changed(e.smart_control) > ran ? "disarmed" : "failed";
+  }
+
+  _failed(v, status, sub) {
+    Object.assign(v, { colour: "error", icon: "mdi:washing-machine-alert", status, sub, alert: true });
   }
 
   /* Washer rules, first match wins. */
@@ -687,6 +743,7 @@ class ApplianceCard extends HTMLElement {
     const mstate = key(this._val(e.machine_state));
     const doorClosed = !!this._s(e.door) && this._s(e.door).state === "off";
     const alarm = washerAlarms(this._val(e.alarm), m.ignoreAlarms);
+    const setup = this._setupResult(m);
 
     if (this._on(e.unload)) {
       Object.assign(v, { colour: "unload", icon: "mdi:washing-machine-alert", status: "Unload", sub: "Finished", alert: true });
@@ -701,6 +758,15 @@ class ApplianceCard extends HTMLElement {
       Object.assign(v, { colour: "waiting", status: "Waiting", sub: "Remote start armed" });
       const st = this._startClock(e.start_time);
       if (st) v.time = ["Start", st];
+      this._plannedStart(m, v);
+    } else if (this._on(e.setup_script)) {
+      Object.assign(v, { colour: "starting", status: "Program start", sub: "Starting…" });
+    } else if (setup === "failed") {
+      this._failed(v, "Start failed", "Check washer display");
+    } else if (setup === "disarmed" && this._on(e.power)) {
+      this._failed(v, "Won't start", "Remote control went off");
+    } else if (setup === "disarmed") {
+      v.sub = "Planned start cancelled"; // armed, then switched off
     } else if (doorClosed && !this._on(e.power)) {
       Object.assign(v, { colour: "starting", status: "Program start", sub: "" });
       this._autoStart(m, v);
@@ -767,10 +833,12 @@ class ApplianceCard extends HTMLElement {
   _update() {
     if (!this._hass || !this._cols) return;
     let tick = false;
+    let recheck = null;
     this._machines.forEach((m, i) => {
       const r = this._cols[i];
       const v = m.profile === "washer" ? this._washer(m) : this._dishwasher(m);
       if (v.tick) tick = true;
+      if (v.recheck) recheck = Math.min(v.recheck, recheck || Infinity);
 
       r.cells.forEach((cell) => {
         cell.style.setProperty("--c", `var(${COLORS[v.colour][0]})`);
@@ -826,6 +894,7 @@ class ApplianceCard extends HTMLElement {
       }
     });
     this._setTick(tick && this.isConnected);
+    this._setRecheck(this.isConnected ? recheck : null);
   }
 }
 
@@ -865,6 +934,7 @@ const APPLIANCE_ROLE_LABELS = {
   drum_clean_due: "Drum clean due in (cycles)",
   alarm: "Alarm code",
   auto_start: "Auto-start automation",
+  setup_script: "Programme script (arms remote control)",
   rinse_aid: "Rinse aid",
   salt: "Salt",
   machine_care: "Machine care due",

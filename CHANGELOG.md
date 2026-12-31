@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.0
+
+### Added
+* **Washer start failures:** when a wash can't start, the washer column turns to the error colour with an alert icon and says why:
+  * "Start failed, Check washer display": the programme was sent but remote control never came on, e.g. because the washer waits for a button press on a detergent warning. It stays after the washer switches itself off.
+  * "Won't start, Remote control went off": the washer was armed and then lost remote control, e.g. because the detergent tray was opened.
+  * "Start failed, Did not start at 03:00": armed, but not running 5 minutes after the planned start.
+* New washer role `setup_script` (default `script.washing_machine_program_set`), the script that sets the programme and arms remote control. While it runs the card shows "Starting…". `null` switches the first two checks off.
+
+### Changed
+* "Auto start failed" and "Auto start missed" were a small line under "Program start"; they are now the status, in the error colour: "Start failed" and "Start missed".
+* Armed and then switched off shows "Off, Planned start cancelled" instead of a failed auto start.
+
 ## v0.4.0
 
 ### Added

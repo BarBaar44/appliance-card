@@ -22,6 +22,9 @@ machines:
       door: binary_sensor.laudry_door_sensor_contact
       detergent_low: binary_sensor.samsung_washer_da_wm_tp2_20_common_detergent_low
       drum_clean_due: sensor.samsung_washer_da_wm_tp2_20_common_drum_clean_due_in
+      alarm: sensor.samsung_washer_da_wm_tp2_20_common_alarm_code
+      auto_start: automation.auto_start_laundry_after_door_closed
+      setup_script: script.washing_machine_program_set
     tap_action:
       action: navigate
       navigation_path: "#laundry"
